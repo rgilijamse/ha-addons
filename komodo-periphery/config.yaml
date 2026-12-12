@@ -3,7 +3,7 @@
 # CI builds FROM the matching upstream tag with the fourth number stripped, so this line is the one
 # place a Periphery bump happens -- Renovate edits it.
 name: Komodo Periphery (read-only)
-version: "2.3.4"
+version: "2.4.0"
 slug: komodo_periphery
 description: Read-only Komodo Periphery agent, so Komodo Core can see this host's add-on containers
 url: https://github.com/rgilijamse/ha-addons/tree/main/komodo-periphery
