@@ -1,7 +1,7 @@
 # Pinned by digest: nothing updates Trivy but a deliberate bump, and its own release pipeline was
 # compromised in early 2026, so take releases at least two weeks old (Renovate waits 14 days). The
 # tag must match config.yaml's version without its fourth number; CI checks.
-FROM aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+FROM aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 # bash and socat for inspect-redact.sh; setpriv and ionice (util-linux) for run.sh; curl, jq and
 # tzdata for trivy-watch, which then skips installing them at start. The scanner user gets fixed
