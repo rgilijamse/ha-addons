@@ -43,6 +43,11 @@
 # Known blind spot: images built on the official php images get PHP compiled from source, so
 # Trivy never sees a PHP version there. That's what the advisory feed is for.
 #
+# InfluxDB (INFLUX_URL, INFLUX_USER, INFLUX_PASSWORD; all three or none): after every run, the
+# full picture for Grafana (influx_write below), so a dashboard and alert rules can take over from
+# the digest. The run point carries ok/error, so a failed run is data and a silent scanner is the
+# absence of it.
+#
 # healthchecks.io: /start before, success after, /fail with the reason when a scan failed or a
 # channel didn't accept a message. A dead scanner looks exactly like a clean fleet otherwise.
 #
@@ -58,7 +63,7 @@ set -u
 
 HOST_LABEL=${HOST_LABEL:?set HOST_LABEL}
 RUN_AT=${RUN_AT:-05:00}
-DIGEST_DAY=${DIGEST_DAY:-1}          # date +%u, 1 = Monday
+DIGEST_DAY=${DIGEST_DAY:-1}          # date +%u, 1 = Monday; 0 = no digest
 STALE_DAYS=${STALE_DAYS:-60}
 DRY_RUN=${DRY_RUN:-0}                # 1: print what would be sent, send nothing, ping nothing
 RUN_ON_START=${RUN_ON_START:-0}      # 1: run once immediately, then follow the schedule
@@ -75,6 +80,11 @@ NTFY_ALERTS=${NTFY_ALERTS:-alerts}   # topic for the KEV alert
 NTFY_REPORTS=${NTFY_REPORTS:-reports} # topic for the weekly digest
 HC_PING_URL=${HC_PING_URL:-}
 ADVISORY_HEARTBEAT=${ADVISORY_HEARTBEAT:-}   # advisory-watch.sh's last-ok file, where it runs
+INFLUX_URL=${INFLUX_URL:-}           # InfluxDB 1.x root URL; with user and password, results go there
+INFLUX_USER=${INFLUX_USER:-}
+INFLUX_PASSWORD=${INFLUX_PASSWORD:-}
+INFLUX_DB=${INFLUX_DB:-trivy}        # its default retention policy takes the per-finding points
+INFLUX_RP_LONG=${INFLUX_RP_LONG:-y2} # the run, image and exception points, kept longer for history
 EXCEPTIONS=${EXCEPTIONS:-/etc/trivy-watch/exceptions.txt}
 STATE=${STATE:-/state}                # findings, Trivy's DB and cache
 SOCK=${SOCK:-/var/run/docker.sock}
@@ -376,8 +386,140 @@ digest() {
     notify "$NTFY_REPORTS" 2 "Trivy $HOST_LABEL: weekly digest" "$R/digest.md"
 }
 
+# influx_write <run epoch> <error>: the run's results to InfluxDB, all points at the run's start
+# time. Four measurements, tags first:
+#   trivy_finding   host, image, vuln, pkg, severity | installed, fixed, title, first_seen,
+#                   age_days, excepted, kev                      (default RP: churns, kept short)
+#   trivy_image     host, image | containers, built, age_days (-1 unknown), os, eol, stale,
+#                   findings, critical, high, overdue (not excepted, open > OVERDUE_DAYS),
+#                   overdue_since, overdue_packages, excepted     (INFLUX_RP_LONG)
+#   trivy_exception host, pattern | review, reason, due          (INFLUX_RP_LONG)
+#   trivy_run       host | ok, error, findings, critical, high, excepted, kev_open, images,
+#                   failed_scans, overdue_images, stale_images, exceptions_due, kev_age_days,
+#                   advisory_age_min (only where ADVISORY_HEARTBEAT is set), trivy_version
+# After a fatal scan error only trivy_run is written: there is no container list to describe.
+# Returns non-zero if InfluxDB didn't take a batch; INFLUX_ERR says which.
+influx_write() {
+    INFLUX_ERR=""
+    [ -n "$INFLUX_URL" ] && [ -n "$INFLUX_USER" ] && [ -n "$INFLUX_PASSWORD" ] || return 0
+    R="$STATE/run"
+    ts=$1
+    : >"$R/influx-short.lp"
+    : >"$R/influx-long.lp"
+    # Line protocol escaping: tag values escape space, comma and =, and may not be empty; string
+    # fields escape \ and ".
+    lp='function tag(s) { if (s == "") s = "-"; gsub(/\\/, "\\\\", s); gsub(/[ ,=]/, "\\\\&", s); return s }
+        function str(s) { gsub(/\\/, "\\\\\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }'
+    h=$HOST_LABEL
+    today=$(date +%Y-%m-%d)
+    now=$(date +%s)
+    cutoff=$(date -d "@$(( now - OVERDUE_DAYS * 86400 ))" +%Y-%m-%d)
+    if [ "$SCAN_FATAL" = 0 ]; then
+        touch "$STATE/kev.txt"
+        awk -F'\t' -v h="$h" -v ts="$ts" -v now="$now" "$lp"'
+            FILENAME == ARGV[1] { kev[$1]; next }
+            { split($1, k, "|"); fs = $7
+              # first_seen as a date: its age in whole days, -1 if it does not parse. One date(1)
+              # per distinct day, not per finding.
+              if (!(fs in ages)) {
+                  ages[fs] = -1; t = ""
+                  if (fs ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+                      cmd = "date -d " fs " +%s"; cmd | getline t; close(cmd)
+                      if (t != "") ages[fs] = int((now - t) / 86400)
+                  }
+              }
+              age = ages[fs]
+              printf "trivy_finding,host=%s,image=%s,vuln=%s,pkg=%s,severity=%s installed=%s,fixed=%s,title=%s,first_seen=%s,age_days=%di,excepted=%di,kev=%di %s\n",
+                  tag(h), tag(k[1]), tag(k[2]), tag(k[3]), tag($2), str($3), str($4), str($5),
+                  str(fs), age, ($6 == "1"), (k[2] in kev), ts }' \
+            "$STATE/kev.txt" "$STATE/findings.tsv" >>"$R/influx-short.lp"
+        # Per image, from this run's images.tsv and the dated findings.
+        awk -F'\t' -v h="$h" -v ts="$ts" -v cutoff="$cutoff" -v stale="$STALE_DAYS" "$lp"'
+            FILENAME == ARGV[1] {
+                split($1, k, "|"); i = k[1]; n[i]++; if ($2 == "CRITICAL") c[i]++
+                if ($6 == "1") exc[i] = 1
+                if ($6 != "1" && $7 != "" && $7 < cutoff) {
+                    o[i]++; if (!(i in since) || $7 < since[i]) since[i] = $7
+                    if (!((i, k[3]) in seen)) { seen[i, k[3]]; np[i]++
+                        if (np[i] <= 3) pk[i] = pk[i] (np[i] > 1 ? ", " : "") k[3] }
+                }
+                next }
+            { i = $1; age = ($4 == "?" ? -1 : $4 + 0)
+              st = ($4 == "?" || age > stale || $6 == "EOL")
+              printf "trivy_image,host=%s,image=%s containers=%s,built=%s,age_days=%di,os=%s,eol=%di,stale=%di,findings=%di,critical=%di,high=%di,overdue=%di,overdue_since=%s,overdue_packages=%s,excepted=%di %s\n",
+                  tag(h), tag(i), str($2), str($3), age, str($5), ($6 == "EOL"), st,
+                  n[i], c[i], n[i] - c[i], o[i], str(since[i]),
+                  str(pk[i] (np[i] > 3 ? " and " np[i] - 3 " more" : "")), (i in exc), ts }' \
+            "$STATE/findings.tsv" "$R/images.tsv" >>"$R/influx-long.lp"
+        if [ -f "$EXCEPTIONS" ]; then
+            grep -v '^[[:space:]]*\(#\|$\)' "$EXCEPTIONS" | awk -v h="$h" -v ts="$ts" -v today="$today" "$lp"'
+                { pat = $1; rev = $2; $1 = ""; $2 = ""; sub(/^[[:space:]]+/, "")
+                  r = rev; gsub(/-/, "", r); d = today; gsub(/-/, "", d)
+                  printf "trivy_exception,host=%s,pattern=%s review=%s,reason=%s,due=%di %s\n",
+                      tag(h), tag(pat), str(rev), str($0), (r ~ /^[0-9]{8}$/ && r <= d), ts }' \
+                >>"$R/influx-long.lp"
+        fi
+    fi
+    # The run point. Counts from the files just written, so dashboard and alerts agree.
+    kev_age=-1
+    [ -s "$STATE/kev.txt" ] && kev_age=$(( (now - $(date -r "$STATE/kev.txt" +%s)) / 86400 ))
+    adv=""
+    if [ -n "$ADVISORY_HEARTBEAT" ]; then
+        if [ -f "$ADVISORY_HEARTBEAT" ]; then
+            adv=",advisory_age_min=$(( (now - $(date -r "$ADVISORY_HEARTBEAT" +%s)) / 60 ))i"
+        else
+            adv=",advisory_age_min=-1i"
+        fi
+    fi
+    failed=0
+    [ -f "$R/failed.txt" ] && failed=$(wc -l <"$R/failed.txt")
+    version=$(trivy --version 2>/dev/null | awk '/^Version:/ { print $2; exit }')
+    awk -v h="$h" -v ts="$ts" -v err="$2" -v fatal="$SCAN_FATAL" -v failed="$failed" \
+        -v kevage="$kev_age" -v adv="$adv" -v ver="$version" "$lp"'
+        $1 == "trivy_finding" { f++; if ($0 ~ /,severity=CRITICAL /) c++
+                                if ($0 ~ /,excepted=1i,/) e++; if ($0 ~ /,kev=1i /) k++ }
+        $1 == "trivy_image" { im++; if ($0 ~ /,overdue=[1-9][0-9]*i,/) o++
+                              if ($0 ~ /,stale=1i,/) s++ }
+        $1 == "trivy_exception" { if ($0 ~ /,due=1i /) d++ }
+        { }
+        END { printf "trivy_run,host=%s ok=%di,error=%s,findings=%di,critical=%di,high=%di,excepted=%di,kev_open=%di,images=%di,failed_scans=%di,overdue_images=%di,stale_images=%di,exceptions_due=%di,kev_age_days=%di%s,trivy_version=%s %s\n",
+                tag(h), (err == ""), str(err), f, c, f - c, e, k, im, failed, o, s, d, kevage,
+                adv, str(ver), ts }' \
+        "$R/influx-short.lp" "$R/influx-long.lp" </dev/null >>"$R/influx-run.lp"
+    cat "$R/influx-run.lp" >>"$R/influx-long.lp"
+    rm -f "$R/influx-run.lp"
+    if [ "$DRY_RUN" = 1 ]; then
+        log "INFLUX (not sent): $(wc -l <"$R/influx-short.lp") points to $INFLUX_DB, $(wc -l <"$R/influx-long.lp") to $INFLUX_DB.$INFLUX_RP_LONG"
+        head -n 2 "$R/influx-short.lp" | sed 's/^/    /'
+        grep -m 2 '^trivy_image' "$R/influx-long.lp" | sed 's/^/    /'
+        grep -m 2 '^trivy_exception' "$R/influx-long.lp" | sed 's/^/    /'
+        grep '^trivy_run' "$R/influx-long.lp" | sed 's/^/    /'
+        return 0
+    fi
+    for batch in short long; do
+        file="$R/influx-$batch.lp"
+        [ -s "$file" ] || continue
+        rp=""
+        [ "$batch" = long ] && rp="&rp=$INFLUX_RP_LONG"
+        # The credentials go in on stdin, as a curl config, so they never show in a process list.
+        # A large batch in chunks of 5000 lines, InfluxDB's advice for a single write.
+        split -l 5000 "$file" "$file.part."
+        for part in "$file".part.*; do
+            if ! printf 'user = "%s:%s"\n' "$INFLUX_USER" "$INFLUX_PASSWORD" \
+                    | curl -fsS -m 60 --retry 3 -o /dev/null -K - \
+                        --data-binary @"$part" "${INFLUX_URL%/}/write?db=$INFLUX_DB$rp&precision=s"; then
+                INFLUX_ERR="InfluxDB did not accept the $batch batch"
+            fi
+        done
+        rm -f "$file".part.*
+    done
+    [ -z "$INFLUX_ERR" ] || { log "$INFLUX_ERR"; return 1; }
+    log "results written to InfluxDB"
+}
+
 run_once() {
     log "scan starting"
+    started=$(date +%s)
     hc /start
     err=""
     scan || err=$SCAN_ERR
@@ -395,6 +537,9 @@ run_once() {
     if [ -n "$ADVISORY_HEARTBEAT" ] && [ -z "$(find "$ADVISORY_HEARTBEAT" -mmin -360 2>/dev/null)" ]; then
         err="${err:+$err; }advisory-watch has not completed a round in 6 hours"
     fi
+    # After everything else, so the run point carries the run's own verdict. InfluxDB refusing
+    # it can only go to healthchecks.io; once that check is gone, the missing point is the alert.
+    influx_write "$started" "$err" || err="${err:+$err; }$INFLUX_ERR"
     if [ -n "$err" ]; then
         log "run finished with problems: $err"
         hc /fail "$err"
@@ -404,7 +549,7 @@ run_once() {
     fi
 }
 
-log "trivy-watch on $HOST_LABEL: daily at $RUN_AT, digest on day $DIGEST_DAY, dry run $DRY_RUN"
+log "trivy-watch on $HOST_LABEL: daily at $RUN_AT, digest $([ "$DIGEST_DAY" = 0 ] && echo off || echo "on day $DIGEST_DAY"), InfluxDB $([ -n "$INFLUX_URL" ] && echo "$INFLUX_URL" || echo off), dry run $DRY_RUN"
 [ "$RUN_ON_START" = 1 ] || [ "$ONESHOT" = 1 ] && run_once
 [ "$ONESHOT" = 1 ] && exit 0
 

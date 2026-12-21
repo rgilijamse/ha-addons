@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.77.0.1
+
+- Added: results to InfluxDB 1.x (**InfluxDB URL**, **InfluxDB user**, **InfluxDB password**).
+  After every run, one point per finding, per image, per exception and one for the run itself,
+  with whether it worked and why not, in a database `trivy`. For a Grafana dashboard and alert
+  rules; the measurements are described at `influx_write` in the scan script.
+- Added: **Digest day** 0 turns the weekly digest off, for when alerts in Grafana do its job.
+- Changed: **healthchecks.io ping URL** is no longer required when InfluxDB is set: an alert on
+  missing results can tell a stopped scanner from a clean host instead.
+
 ## 0.76.1.3
 
 - Fixed: a stop or update no longer makes Supervisor log that the add-on "did not handle

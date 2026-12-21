@@ -16,8 +16,19 @@ configuration:
   hc_ping_url:
     name: healthchecks.io ping URL
     description: >-
-      Ping URL of a healthchecks.io check for this host, without /start or /fail. Required unless
-      Dry run is on.
+      Ping URL of a healthchecks.io check for this host, without /start or /fail. This or InfluxDB
+      is required unless Dry run is on.
+  influx_url:
+    name: InfluxDB URL
+    description: >-
+      Root URL of an InfluxDB 1.x server, such as http://influxdb.example.org:8086. After every
+      run, all results go to its database trivy, for dashboards and alerts. Needs user and password.
+  influx_user:
+    name: InfluxDB user
+    description: An InfluxDB user with write access to the database trivy.
+  influx_password:
+    name: InfluxDB password
+    description: That user's password.
   host_label:
     name: Host label
     description: Name of this host in the messages.
@@ -26,7 +37,7 @@ configuration:
     description: Daily scan time, HH:MM in Home Assistant's time zone.
   digest_day:
     name: Digest day
-    description: Day of the weekly digest, 1 = Monday ... 7 = Sunday.
+    description: Day of the weekly digest, 1 = Monday ... 7 = Sunday; 0 = no digest.
   extra_env:
     name: Extra environment
     description: >-
