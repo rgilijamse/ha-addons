@@ -10,7 +10,7 @@ server, or both:
   stopping it until a fixed version is out is worth considering.
 - **A weekly digest** of what needs a decision: images still carrying a fixable finding 30 days
   after it first showed up (one line per image), images built more than 60 days ago or on an
-  end-of-life OS, exceptions due for review, totals, and whether a newer Trivy is out.
+  end-of-life OS (an image without a build date doesn't count), exceptions due for review, totals, and whether a newer Trivy is out.
 - **Optionally, everything to InfluxDB** after every run: each finding, each image, each exception
   and the run itself (whether it worked), for a dashboard and alert rules in Grafana. With alerts
   there, the digest can be turned off (**Digest day** 0) and an alert on missing results can take

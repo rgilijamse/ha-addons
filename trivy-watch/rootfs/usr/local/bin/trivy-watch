@@ -36,7 +36,9 @@
 #     update path is broken. Update or replace the image, or add an exception. One line per image
 #     with counts, not one per CVE, so the message never needs truncating;
 #   - running images built more than STALE_DAYS ago or on an end-of-life OS -- the "maintainer
-#     stopped rebuilding" signal that a CVE diff can't give;
+#     stopped rebuilding" signal that a CVE diff can't give. An image without a build date (a
+#     reproducible build zeroes it, like the Bastion Builder relay's kaniko --reproducible) is not
+#     stale: its age is unknown, not old, and a fix it doesn't pick up still shows as overdue;
 #   - exceptions past their review date, and whether this Trivy is behind upstream (take releases
 #     at least two weeks old: its own release pipeline was compromised in early 2026).
 #
@@ -359,7 +361,7 @@ digest() {
         echo "**Images built more than $STALE_DAYS days ago, or on an end-of-life OS**"
         echo
         awk -F'\t' -v d="$STALE_DAYS" '
-            ($4 != "?" && $4 + 0 > d) || $6 == "EOL" || $4 == "?" {
+            ($4 != "?" && $4 + 0 > d) || $6 == "EOL" {
                 printf "- %s (%s): built %s%s, %s %s\n", $1, $2,
                     ($4 == "?" ? "date unknown" : $3), ($4 == "?" ? "" : ", " $4 " days ago"), $5, $6; n++ }
             END { if (!n) print "- none" }' "$R/images.tsv"
@@ -446,7 +448,7 @@ influx_write() {
                 }
                 next }
             { i = $1; age = ($4 == "?" ? -1 : $4 + 0); os = $5; sub(/ +$/, "", os)
-              st = ($4 == "?" || age > stale || $6 == "EOL")
+              st = ($4 != "?" && age > stale) || $6 == "EOL"
               printf "trivy_image,host=%s,image=%s containers=%s,built=%s,age_days=%di,os=%s,eol=%di,stale=%di,findings=%di,critical=%di,high=%di,overdue=%di,overdue_since=%s,overdue_packages=%s,excepted=%di %s\n",
                   tag(h), tag(i), str($2), str($3), age, str(os), ($6 == "EOL"), st,
                   n[i], c[i], n[i] - c[i], o[i], str(since[i]),
