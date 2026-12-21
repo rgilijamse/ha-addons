@@ -1,7 +1,7 @@
 # Pinned by tag and digest. The tag must match config.yaml's version without its fourth number (CI
 # checks). A digest-only Renovate PR is how Alpine package fixes arrive under the same tag: bump
 # the fourth number in config.yaml in that PR, or it builds and releases nothing.
-FROM python:3.15.3-alpine3.24@sha256:550c6ac9dec1fe3330ce2d0e5532f1455f3ef81b16a4b0c23f41e7ea19edf919
+FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 
 # Upgrade whatever Alpine fixed since the base image was built; tzdata so log times follow the TZ
 # Supervisor sets. The add-on uses only the standard library, so pip goes too, with the urllib3,
