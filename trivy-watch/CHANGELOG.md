@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.77.0.2
+
+- Changed: an image without a build date (a reproducible build zeroes it) no longer counts as
+  stale. Its age is unknown rather than old; stale now means built more than 60 days ago or on an
+  end-of-life OS. A fix the image doesn't pick up still shows after 30 days.
+
 ## 0.77.0.1
 
 - Added: results to InfluxDB 1.x (**InfluxDB URL**, **InfluxDB user**, **InfluxDB password**).
