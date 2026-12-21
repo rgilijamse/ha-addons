@@ -386,8 +386,9 @@ digest() {
     notify "$NTFY_REPORTS" 2 "Trivy $HOST_LABEL: weekly digest" "$R/digest.md"
 }
 
-# influx_write <run epoch> <error>: the run's results to InfluxDB, all points at the run's start
-# time. Four measurements, tags first:
+# influx_write <error>: the run's results to InfluxDB, all points at one timestamp, when the run
+# finished: one snapshot per host per day, so "the last 24 hours" is always the latest scan.
+# Four measurements, tags first:
 #   trivy_finding   host, image, vuln, pkg, severity | installed, fixed, title, first_seen,
 #                   age_days, excepted, kev                      (default RP: churns, kept short)
 #   trivy_image     host, image | containers, built, age_days (-1 unknown), os, eol, stale,
@@ -403,7 +404,7 @@ influx_write() {
     INFLUX_ERR=""
     [ -n "$INFLUX_URL" ] && [ -n "$INFLUX_USER" ] && [ -n "$INFLUX_PASSWORD" ] || return 0
     R="$STATE/run"
-    ts=$1
+    ts=$(date +%s)
     : >"$R/influx-short.lp"
     : >"$R/influx-long.lp"
     # Line protocol escaping: tag values escape space, comma and =, and may not be empty; string
@@ -444,10 +445,10 @@ influx_write() {
                         if (np[i] <= 3) pk[i] = pk[i] (np[i] > 1 ? ", " : "") k[3] }
                 }
                 next }
-            { i = $1; age = ($4 == "?" ? -1 : $4 + 0)
+            { i = $1; age = ($4 == "?" ? -1 : $4 + 0); os = $5; sub(/ +$/, "", os)
               st = ($4 == "?" || age > stale || $6 == "EOL")
               printf "trivy_image,host=%s,image=%s containers=%s,built=%s,age_days=%di,os=%s,eol=%di,stale=%di,findings=%di,critical=%di,high=%di,overdue=%di,overdue_since=%s,overdue_packages=%s,excepted=%di %s\n",
-                  tag(h), tag(i), str($2), str($3), age, str($5), ($6 == "EOL"), st,
+                  tag(h), tag(i), str($2), str($3), age, str(os), ($6 == "EOL"), st,
                   n[i], c[i], n[i] - c[i], o[i], str(since[i]),
                   str(pk[i] (np[i] > 3 ? " and " np[i] - 3 " more" : "")), (i in exc), ts }' \
             "$STATE/findings.tsv" "$R/images.tsv" >>"$R/influx-long.lp"
@@ -474,14 +475,13 @@ influx_write() {
     failed=0
     [ -f "$R/failed.txt" ] && failed=$(wc -l <"$R/failed.txt")
     version=$(trivy --version 2>/dev/null | awk '/^Version:/ { print $2; exit }')
-    awk -v h="$h" -v ts="$ts" -v err="$2" -v fatal="$SCAN_FATAL" -v failed="$failed" \
+    awk -v h="$h" -v ts="$ts" -v err="$1" -v failed="$failed" \
         -v kevage="$kev_age" -v adv="$adv" -v ver="$version" "$lp"'
-        $1 == "trivy_finding" { f++; if ($0 ~ /,severity=CRITICAL /) c++
+        /^trivy_finding,/ { f++; if ($0 ~ /,severity=CRITICAL /) c++
                                 if ($0 ~ /,excepted=1i,/) e++; if ($0 ~ /,kev=1i /) k++ }
-        $1 == "trivy_image" { im++; if ($0 ~ /,overdue=[1-9][0-9]*i,/) o++
+        /^trivy_image,/ { im++; if ($0 ~ /,overdue=[1-9][0-9]*i,/) o++
                               if ($0 ~ /,stale=1i,/) s++ }
-        $1 == "trivy_exception" { if ($0 ~ /,due=1i /) d++ }
-        { }
+        /^trivy_exception,/ { if ($0 ~ /,due=1i /) d++ }
         END { printf "trivy_run,host=%s ok=%di,error=%s,findings=%di,critical=%di,high=%di,excepted=%di,kev_open=%di,images=%di,failed_scans=%di,overdue_images=%di,stale_images=%di,exceptions_due=%di,kev_age_days=%di%s,trivy_version=%s %s\n",
                 tag(h), (err == ""), str(err), f, c, f - c, e, k, im, failed, o, s, d, kevage,
                 adv, str(ver), ts }' \
@@ -502,6 +502,7 @@ influx_write() {
         rp=""
         [ "$batch" = long ] && rp="&rp=$INFLUX_RP_LONG"
         # The credentials go in on stdin, as a curl config, so they never show in a process list.
+        # A password with " or \ in it breaks that config line: use one without.
         # A large batch in chunks of 5000 lines, InfluxDB's advice for a single write.
         split -l 5000 "$file" "$file.part."
         for part in "$file".part.*; do
@@ -519,7 +520,6 @@ influx_write() {
 
 run_once() {
     log "scan starting"
-    started=$(date +%s)
     hc /start
     err=""
     scan || err=$SCAN_ERR
@@ -539,7 +539,7 @@ run_once() {
     fi
     # After everything else, so the run point carries the run's own verdict. InfluxDB refusing
     # it can only go to healthchecks.io; once that check is gone, the missing point is the alert.
-    influx_write "$started" "$err" || err="${err:+$err; }$INFLUX_ERR"
+    influx_write "$err" || err="${err:+$err; }$INFLUX_ERR"
     if [ -n "$err" ]; then
         log "run finished with problems: $err"
         hc /fail "$err"
