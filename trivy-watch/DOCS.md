@@ -11,6 +11,10 @@ server, or both:
 - **A weekly digest** of what needs a decision: images still carrying a fixable finding 30 days
   after it first showed up (one line per image), images built more than 60 days ago or on an
   end-of-life OS, exceptions due for review, totals, and whether a newer Trivy is out.
+- **Optionally, everything to InfluxDB** after every run: each finding, each image, each exception
+  and the run itself (whether it worked), for a dashboard and alert rules in Grafana. With alerts
+  there, the digest can be turned off (**Digest day** 0) and an alert on missing results can take
+  over from the healthchecks.io check.
 
 Most findings in add-on images can only be fixed by the add-on's maintainer, so a new finding on
 its own means "update the add-on when a new version is out", which needs no message. One that is
@@ -68,15 +72,26 @@ Nothing listens on this host.
      `ntfy token add <user>`). Known exploited findings go to `alerts` at priority 4, the digest
      to `reports` at priority 2 (silent on most phones). Other topic names: `NTFY_ALERTS=...` and
      `NTFY_REPORTS=...` in **Extra environment**.
-2. On [healthchecks.io](https://healthchecks.io), create a check with a daily period and a grace
+2. Unless InfluxDB takes this over (step 4): on [healthchecks.io](https://healthchecks.io), create a check with a daily period and a grace
    time of a few hours. A scanner that has stopped looks exactly like a host with nothing to
    report; the check is what tells the two apart.
-3. Set **healthchecks.io ping URL** and **Teams webhook URL**, **ntfy server URL** with **ntfy
-   access token**, or all three. The add-on refuses to start without the ping URL and at least
-   one channel, unless **Dry run** is on. A message counts as delivered once one channel took
+3. Set **Teams webhook URL**, **ntfy server URL** with **ntfy access token**, or both, and
+   **healthchecks.io ping URL**. The add-on refuses to start without a channel and either the
+   ping URL or InfluxDB (step 4), unless **Dry run** is on. A message counts as delivered once one channel took
    it; a channel that failed fails the healthchecks.io check rather than being retried, so the
    other channel never gets the same message twice.
-4. Start the add-on. The first scan runs at **Run at** (05:00 by default) and records a baseline.
+4. Optionally, InfluxDB: create a database `trivy` with a short default retention policy for the
+   findings and a long one named `y2` for the rest (other name: `INFLUX_RP_LONG=...` in **Extra
+   environment**), and a user that may only write to it:
+   ```
+   CREATE DATABASE trivy WITH DURATION 90d NAME d90
+   CREATE RETENTION POLICY y2 ON trivy DURATION 730d REPLICATION 1
+   CREATE USER trivy_hassio WITH PASSWORD '...'
+   GRANT WRITE ON trivy TO trivy_hassio
+   ```
+   Then set **InfluxDB URL**, **InfluxDB user** and **InfluxDB password**. With InfluxDB set and an
+   alert on missing results, **healthchecks.io ping URL** may stay empty.
+5. Start the add-on. The first scan runs at **Run at** (05:00 by default) and records a baseline.
    To run it right away, add `RUN_ON_START=1` to **Extra environment** for one start.
 
 To try it without sending anything, turn on **Dry run** and add `RUN_ON_START=1`: the log then
@@ -89,10 +104,13 @@ shows the scan and the message it would have sent.
 | `teams_webhook_url` | one channel | Teams incoming webhook for findings and the digest. |
 | `ntfy_url` | one channel | Root URL of an ntfy server, for example `https://ntfy.example.org`. Needs `ntfy_token`. |
 | `ntfy_token` | with `ntfy_url` | ntfy access token (`tk_...`) of a user that may publish to `alerts` and `reports`. |
-| `hc_ping_url` | yes | healthchecks.io ping URL, without `/start` or `/fail`. |
+| `hc_ping_url` | this or InfluxDB | healthchecks.io ping URL, without `/start` or `/fail`. |
+| `influx_url` | this or the ping URL | Root URL of an InfluxDB 1.x server, for example `http://influxdb.example.org:8086`. Needs user and password. |
+| `influx_user` | with `influx_url` | An InfluxDB user with write access to the database `trivy`. |
+| `influx_password` | with `influx_url` | That user's password. |
 | `host_label` | yes | Name of this host in the messages (default `hassio`). |
 | `run_at` | yes | Daily scan time, `HH:MM` in Home Assistant's time zone (default `05:00`). |
-| `digest_day` | yes | Day of the weekly digest, 1 = Monday ... 7 = Sunday (default 1). |
+| `digest_day` | yes | Day of the weekly digest, 1 = Monday ... 7 = Sunday (default 1); 0 turns the digest off. |
 | `extra_env` | no | `KEY=VALUE` settings passed to the scan script as they are, for example `STALE_DAYS=90` or `RUN_ON_START=1`. Settings the add-on sets itself are refused. This option is shown in clear text: never put a secret here. |
 | `dry_run` | no | Log what would be sent instead of sending it, and ping nothing. |
 
