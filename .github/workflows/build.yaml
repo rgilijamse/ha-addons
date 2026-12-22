@@ -21,6 +21,37 @@ jobs:
         with:
           path: ./${{ matrix.addon }}
 
+  # A build is only released when its version is new, so a Dockerfile change that keeps the version
+  # (Renovate's digest-only PRs) would merge and release nothing. A job of its own, so the build
+  # and its tests still run when this fails.
+  version-bump:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      # The PR's merge commit and its parents; HEAD^1 is the base branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Check that a changed Dockerfile comes with a new version
+        run: |
+          failed=0
+          for config in */config.yaml; do
+            addon="${config%/config.yaml}"
+            # A new add-on has nothing to compare with.
+            git cat-file -e "HEAD^1:$addon/Dockerfile" 2>/dev/null || continue
+            # Comments and blank lines don't change the image.
+            old="$(git show "HEAD^1:$addon/Dockerfile" | sed -E '/^[[:space:]]*(#|$)/d')"
+            new="$(sed -E '/^[[:space:]]*(#|$)/d' "$addon/Dockerfile")"
+            [ "$old" != "$new" ] || continue
+            old_version="$(git show "HEAD^1:$config" | yq -r .version)"
+            new_version="$(yq -r .version "$config")"
+            if [ "$old_version" = "$new_version" ]; then
+              echo "::error file=$config::$addon/Dockerfile changed but the version is still $new_version, so merging releases nothing. Bump it (fourth number for a new base-image digest) and add a CHANGELOG entry."
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   build:
     needs: lint
     strategy:

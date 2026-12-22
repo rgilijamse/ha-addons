@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.15.3.1
+
+- Changed: rebuilt on the newer `python:3.15.3-alpine3.24` base image, for its Alpine package
+  updates. The add-on itself is unchanged.
+
 ## 3.14.10-r1
 
 - The log now shows that uploads arrive, not only problems:

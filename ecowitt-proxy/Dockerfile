@@ -1,6 +1,6 @@
 # Pinned by tag and digest. The tag must match config.yaml's version without its fourth number (CI
 # checks). A digest-only Renovate PR is how Alpine package fixes arrive under the same tag: bump
-# the fourth number in config.yaml in that PR, or it builds and releases nothing.
+# the fourth number in config.yaml in that PR, or it would release nothing (CI fails without it).
 FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 
 # Upgrade whatever Alpine fixed since the base image was built; tzdata so log times follow the TZ

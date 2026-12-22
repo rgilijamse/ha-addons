@@ -33,6 +33,9 @@ proposing it.
 digest under the same tag, which is how Alpine package fixes arrive, only touches the Dockerfile:
 bump the fourth number in that PR, or merging it releases nothing.
 
+CI fails a pull request that changes an add-on's Dockerfile (other than comments) without changing
+its version.
+
 Not `-rN`: Home Assistant compares add-on versions as SemVer, where `2.3.4-r1` is a pre-release of
 `2.3.4` and sorts below it, so the Update button stays greyed out. Releases up to `0.76.1-r1` used
 that suffix; CI now refuses it.
