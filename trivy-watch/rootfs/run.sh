@@ -23,6 +23,8 @@ RUN_AT="$(opt run_at)"
 DIGEST_DAY="$(opt digest_day)"
 DRY_RUN=0
 [ "$(opt dry_run)" = "true" ] && DRY_RUN=1
+DB_IN_MEMORY=0
+[ "$(opt db_in_memory)" = "true" ] && DB_IN_MEMORY=1
 
 # ntfy needs both: the script skips ntfy when either is empty, which would pass the check below
 # with Teams set and lose every ntfy message without a word.
@@ -51,7 +53,7 @@ fi
 
 # extra_env is for settings trivy-watch gains later. Refused: what the add-on sets itself, so each
 # setting has one source and the secrets can't be overridden from a clear-text option.
-RESERVED=" SOCK STATE EXCEPTIONS DOCKER_HOST TMPDIR TEAMS_WEBHOOK_URL NTFY_URL NTFY_TOKEN HC_PING_URL INFLUX_URL INFLUX_USER INFLUX_PASSWORD HOST_LABEL RUN_AT DIGEST_DAY DRY_RUN "
+RESERVED=" SOCK STATE EXCEPTIONS DOCKER_HOST TMPDIR TEAMS_WEBHOOK_URL NTFY_URL NTFY_TOKEN HC_PING_URL INFLUX_URL INFLUX_USER INFLUX_PASSWORD HOST_LABEL RUN_AT DIGEST_DAY DRY_RUN DB_IN_MEMORY "
 EXTRA=()
 while IFS= read -r entry; do
     [ -n "$entry" ] || continue
@@ -129,6 +131,7 @@ as_scanner env -i \
     HC_PING_URL="$HC_PING_URL" HOST_LABEL="$HOST_LABEL" \
     INFLUX_URL="$INFLUX_URL" INFLUX_USER="$INFLUX_USER" INFLUX_PASSWORD="$INFLUX_PASSWORD" \
     RUN_AT="$RUN_AT" DIGEST_DAY="$DIGEST_DAY" DRY_RUN="$DRY_RUN" \
+    DB_IN_MEMORY="$DB_IN_MEMORY" \
     "${EXTRA[@]}" \
     nice -n 10 ionice -c 3 /usr/local/bin/trivy-watch &
 WATCH_PID=$!

@@ -46,3 +46,9 @@ configuration:
   dry_run:
     name: Dry run
     description: Log what would be sent instead of sending it, and ping nothing.
+  db_in_memory:
+    name: Database in memory
+    description: >-
+      Keep the vulnerability database in memory during a scan instead of writing it to disk, about
+      2 GB a day, to spare an SSD. Takes 3 GB of free memory while a scan runs; with less, that
+      scan uses the disk.

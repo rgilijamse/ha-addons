@@ -58,10 +58,11 @@ Nothing listens on this host.
 - **Protection mode off.** The add-on needs `docker_api` access, which Supervisor only grants
   with protection mode off. The add-on's startup script and the proxy run as root and can still
   reach the real socket; Trivy and the scan script cannot. Weigh that before installing.
-- About **2 GB of free disk** for Trivy's database and cache, plus room for one image at a time:
+- About **3 GB of free disk** for Trivy's database (2 GB and growing) and cache, plus room for one image at a time:
   when an image has a layer Trivy hasn't seen yet, Docker exports the whole image as a temporary
   file (several GB for a large add-on such as Frigate). The database, cache and temporary files are
   left out of Home Assistant backups.
+- With **Database in memory** on, 3 GB of free memory while a scan runs (see below).
 
 ## Setup
 
@@ -113,6 +114,19 @@ shows the scan and the message it would have sent.
 | `digest_day` | yes | Day of the weekly digest, 1 = Monday ... 7 = Sunday (default 1); 0 turns the digest off. |
 | `extra_env` | no | `KEY=VALUE` settings passed to the scan script as they are, for example `STALE_DAYS=90` or `RUN_ON_START=1`. Settings the add-on sets itself are refused. This option is shown in clear text: never put a secret here. |
 | `dry_run` | no | Log what would be sent instead of sending it, and ping nothing. |
+| `db_in_memory` | no | Keep the vulnerability database in memory during a scan instead of on disk (default off). See below. |
+
+## Database in memory
+
+Trivy downloads its vulnerability database for every daily scan and unpacks it to about 2 GB. On an
+SSD that is 2 GB written a day, nearly everything this add-on writes. With `db_in_memory` on, the
+database goes to memory instead and is removed when the scan is done. The scan cache and temporary
+image files stay on disk.
+
+Leave it off on a host with little memory: it takes 3 GB of free memory while a scan runs, or one
+and a half times the database's last size if that is more. The add-on checks before every scan. When
+there is less, or the download to memory fails, that scan uses the disk as usual and the log says
+so. Another limit in MB: `DB_MEMORY_MB=...` in **Extra environment**.
 
 ## Exceptions
 
