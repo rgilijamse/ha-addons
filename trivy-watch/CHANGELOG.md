@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.77.0.3
+
+- Added: **Database in memory** keeps Trivy's vulnerability database in memory while a scan runs
+  instead of writing it to disk, about 2 GB a day, for hosts with memory to spare and an SSD to
+  save. Off by default. It takes 3 GB of free memory; with less, that scan uses the disk and the
+  log says so. The memory is free again after the scan.
+
 ## 0.77.0.2
 
 - Changed: an image without a build date (a reproducible build zeroes it) no longer counts as

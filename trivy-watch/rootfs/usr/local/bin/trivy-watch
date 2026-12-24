@@ -53,6 +53,10 @@
 # healthchecks.io: /start before, success after, /fail with the reason when a scan failed or a
 # channel didn't accept a message. A dead scanner looks exactly like a clean fleet otherwise.
 #
+# DB_IN_MEMORY=1 keeps Trivy's vulnerability DB in memory while a scan runs, for hosts with memory to
+# spare and an SSD to save: it is downloaded for every daily scan and unpacks to 2 GB (December
+# 2026), nearly everything this script writes. See db_to_memory. Off by default.
+#
 # Busybox sh (the Trivy image is Alpine): no arrays, no [[ ]]. curl, jq and tzdata are installed at
 # container start (not per run) unless the image already has them: the Trivy image has none, Docker's
 # API needs a unix socket, and without tzdata TZ is silently ignored and RUN_AT means UTC.
@@ -89,6 +93,9 @@ INFLUX_DB=${INFLUX_DB:-trivy}        # its default retention policy takes the pe
 INFLUX_RP_LONG=${INFLUX_RP_LONG:-y2} # the run, image and exception points, kept longer for history
 EXCEPTIONS=${EXCEPTIONS:-/etc/trivy-watch/exceptions.txt}
 STATE=${STATE:-/state}                # findings, Trivy's DB and cache
+DB_IN_MEMORY=${DB_IN_MEMORY:-0}       # 1: the vulnerability DB in memory during a scan, not on disk
+DB_MEMORY_MB=${DB_MEMORY_MB:-3072}   # free memory that takes; with less, that scan uses the disk
+DB_MEMORY_DIR=${DB_MEMORY_DIR:-/dev/shm} # a tmpfs; Docker's default /dev/shm is 64 MB, too small
 SOCK=${SOCK:-/var/run/docker.sock}
 export DOCKER_HOST="${DOCKER_HOST:-unix://$SOCK}"
 
@@ -177,6 +184,51 @@ exception_for() {
     done
 }
 
+# Removes the in-memory DB and the link to it, also what an interrupted scan left behind. Without
+# DB_IN_MEMORY there is neither, and the DB on disk is left alone.
+db_cleanup() {
+    [ ! -L "$STATE/cache/db" ] || rm -f "$STATE/cache/db"
+    rm -rf "$DB_MEMORY_DIR/trivy-watch-db"
+}
+
+# With DB_IN_MEMORY, downloads the DB to memory and links it into the cache, where the scans use it
+# with --skip-db-update (DB_ARGS). Only the DB: the scan cache, the Java DB and image tarballs stay
+# on disk. Trivy may not download through the link: it deletes its db directory first, so that
+# would replace the link by a DB on disk without a word. When memory is short or the download
+# fails, the scan runs from disk as without DB_IN_MEMORY, and reports its own errors.
+db_to_memory() {
+    DB_ARGS=""
+    db_cleanup
+    [ "$DB_IN_MEMORY" = 1 ] || return 0
+    _mem="$DB_MEMORY_DIR/trivy-watch-db"
+    # The DB grows: ask for at least one and a half times its last size.
+    _need=$DB_MEMORY_MB
+    _last=$(cat "$STATE/cache/db-size-mb" 2>/dev/null)
+    [ $((${_last:-0} * 3 / 2)) -le "$_need" ] || _need=$((_last * 3 / 2))
+    # Both count: the host's available memory, and the size limit of the tmpfs.
+    _avail=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+    _room=$(df -Pm "$DB_MEMORY_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    if [ "${_avail:-0}" -lt "$_need" ] || [ "${_room:-0}" -lt "$_need" ]; then
+        log "vulnerability DB on disk for this scan: in memory takes $_need MB free, there is ${_avail:-0} MB (${_room:-0} MB in $DB_MEMORY_DIR)"
+        return 0
+    fi
+    if ! mkdir -p "$_mem/tmp" || ! _err=$(TMPDIR="$_mem/tmp" trivy image --quiet --download-db-only \
+            --cache-dir "$_mem" 2>&1); then
+        log "vulnerability DB on disk for this scan: the download to memory failed: $(printf '%s' "${_err:-}" | tail -c 300)"
+        db_cleanup
+        return 0
+    fi
+    rm -rf "$STATE/cache/db"
+    if ! ln -s "$_mem/db" "$STATE/cache/db"; then
+        db_cleanup
+        return 0
+    fi
+    DB_ARGS="--skip-db-update"
+    _last=$(du -sm "$_mem/db" | cut -f1)
+    echo "$_last" >"$STATE/cache/db-size-mb"
+    log "vulnerability DB in memory for this scan ($_last MB)"
+}
+
 scan() {
     R="$STATE/run"
     rm -f "$R"/*
@@ -196,13 +248,15 @@ scan() {
     skip=""
     for f in $SKIP_FILES; do skip="$skip --skip-files $f"; done
 
+    db_to_memory
+
     for iid in $(cut -f3 "$R/containers.tsv" | sort -u); do
         ref=$(awk -F'\t' -v i="$iid" '$3 == i { print $2; exit }' "$R/containers.tsv")
         names=$(awk -F'\t' -v i="$iid" '$3 == i { printf "%s%s", s, $1; s = "," }' "$R/containers.tsv")
         short=$(echo "$iid" | cut -c8-19)
         # shellcheck disable=SC2086
         if ! trivy image --quiet --cache-dir "$STATE/cache" --scanners vuln --image-src docker \
-                --ignore-unfixed --severity HIGH,CRITICAL $skip --timeout 20m \
+                --ignore-unfixed --severity HIGH,CRITICAL $skip $DB_ARGS --timeout 20m \
                 --format json --output "$R/$short.json" "$iid" >"$R/$short.err" 2>&1; then
             log "scan failed: $ref ($short): $(tail -c 300 "$R/$short.err")"
             fails="$fails $ref"
@@ -525,6 +579,7 @@ run_once() {
     hc /start
     err=""
     scan || err=$SCAN_ERR
+    db_cleanup
     # Without a container list there is nothing to compare: reporting would "resolve" everything.
     if [ "$SCAN_FATAL" = 0 ]; then
         report
